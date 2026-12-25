@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Beam: share or receive a screen</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&display=swap">
+<style>
+:root{--bg:#fff;--ink:#14142b;--soft:#5d5d75;--field:#f1f1f7;--share:#3a36e0;--get:#ff5a4e;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0f0f1c;--ink:#f3f3fb;--soft:#a9a9c2;--field:#1d1d31;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Space Grotesk",system-ui,sans-serif;background:var(--bg);color:var(--ink);min-height:100vh}
+main{max-width:920px;margin:auto;padding:24px}
+h1{font-size:clamp(32px,6vw,56px);line-height:1.05;margin:24px 0}
+p{color:var(--soft)}
+.doors{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+.door{min-height:300px;border:0;border-radius:28px;padding:28px;color:#fff;text-align:left;display:flex;flex-direction:column;justify-content:space-between;transition:transform .2s}
+.door:hover{transform:translateY(-4px)}
+.door b{font-size:32px;display:block}
+.door i{font-style:normal;font-size:88px;line-height:1}
+button,input{font:inherit;cursor:pointer}
+.btn{border:0;border-radius:99px;padding:14px 26px;background:var(--field);color:var(--ink);margin:6px 6px 6px 0}
+.main{background:var(--share);color:#fff}
+#input{display:block;width:100%;max-width:440px;font-size:40px;letter-spacing:.25em;text-transform:uppercase;text-align:center;border:0;border-radius:20px;padding:18px;background:var(--field);color:var(--ink);margin-bottom:12px;cursor:text}
+#tiles{display:flex;gap:6px;flex-wrap:wrap}
+#tiles span{background:var(--share);color:#fff;font-size:32px;font-weight:700;border-radius:12px;width:48px;padding:12px 0;text-align:center}
+video{width:100%;max-height:70vh;border-radius:20px;background:#000}
+:focus-visible{outline:3px solid var(--get);outline-offset:2px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<button class="btn" id="back" hidden>Back</button>
+<section id="home">
+  <h1>What do you want to do?</h1>
+  <div class="doors">
+    <button class="door" id="goShare" style="background:var(--share)"><i>↗</i><span><b>Share screen</b>Let someone see this device. You approve them first.</span></button>
+    <button class="door" id="goGet" style="background:var(--get)"><i>↙</i><span><b>Receive screen</b>Enter a code to watch another device.</span></button>
+  </div>
+</section>
+<section id="share" hidden>
+  <h1>Share your screen</h1>
+  <div id="pick"><p>Choose a screen, window or tab. A code appears after that.</p><button class="btn main" id="start">Choose what to share</button></div>
+  <div id="codeBox" hidden><p>Give this code to the viewer. It lasts 3 minutes and works once.</p><div id="tiles"></div><button class="btn" id="again">New code</button></div>
+  <div id="ask" hidden><h2 id="who"></h2><button class="btn main" id="yes">Approve</button><button class="btn" id="no">Reject</button></div>
+</section>
+<section id="get" hidden>
+  <h1>Receive a screen</h1>
+  <div id="join"><p>Type the 8-character code from the other device.</p><input id="input" maxlength="8" autocomplete="off" aria-label="Pairing code"><button class="btn main" id="connect">Connect</button></div>
+</section>
+<p id="status" role="status"></p>
+<div id="live" hidden><video id="video" autoplay playsinline muted></video><br><button class="btn main" id="stop">Stop session</button><button class="btn" id="full">Full screen</button></div>
+</main>
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const socket = io();
+const say = t => $('status').textContent = t;
+const show = (id, on = true) => $(id).hidden = !on;
+let mode, stream, pc, queue = [], chain = Promise.resolve();
+
+function open(next) {
+  mode = next;
+  show('home', false); show(next); show('back');
+}
+$('goShare').onclick = () => {
+  open('share');
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    show('pick', false);
+    say('Phone browsers cannot share the screen. Install the Beam Android app and tap Share screen there.');
+  }
+};
+$('goGet').onclick = () => open('get');
+// Reloading closes the connection, so the code and session end at once
+$('back').onclick = $('stop').onclick = () => { history.replaceState(null, '', '/'); location.reload(); };
+
+$('start').onclick = async () => {
+  try { stream = await navigator.mediaDevices.getDisplayMedia({ video: true }); }
+  catch { return say('Nothing was shared. Try again.'); }
+  stream.getVideoTracks()[0].onended = () => location.reload();
+  show('pick', false);
+  socket.emit('create');
+};
+$('again').onclick = () => socket.emit('create');
+socket.on('code', ({ code }) => {
+  $('tiles').replaceChildren(...[...code].map(c => Object.assign(document.createElement('span'), { textContent: c })));
+  show('codeBox'); say('');
+});
+socket.on('request', ({ name }) => { $('who').textContent = name + ' wants to watch'; show('codeBox', false); show('ask'); });
+function decide(ok) {
+  socket.emit('decision', { ok });
+  show('ask', false);
+  if (!ok) socket.emit('create');
+}
+$('yes').onclick = () => decide(true);
+$('no').onclick = () => decide(false);
+
+$('connect').onclick = () => {
+  say('Waiting for approval.');
+  socket.emit('join', { code: $('input').value.trim(), name: navigator.platform || 'Browser' });
+};
+
+function peer(ice) {
+  pc = new RTCPeerConnection({ iceServers: ice });
+  pc.onicecandidate = e => e.candidate && socket.emit('signal', { candidate: e.candidate.toJSON() });
+  pc.onconnectionstatechange = () => {
+    if (pc?.connectionState === 'connected') say(mode === 'share' ? 'Your screen is being watched.' : 'Connected.');
+    if (pc?.connectionState === 'failed') say('No network path. Use the same Wi-Fi or add a TURN server.');
+  };
+}
+socket.on('start', async ({ ice }) => {
+  peer(ice);
+  stream.getTracks().forEach(t => pc.addTrack(t, stream));
+  show('live'); show('full', false); $('video').srcObject = stream;
+  await pc.setLocalDescription(await pc.createOffer());
+  socket.emit('signal', { sdp: pc.localDescription.sdp });
+});
+socket.on('approved', ({ ice }) => {
+  peer(ice);
+  show('join', false); show('live');
+  pc.ontrack = e => $('video').srcObject = e.streams[0] || new MediaStream([e.track]);
+});
+// Handle messages in order so candidates never arrive before the description
+socket.on('signal', msg => chain = chain.then(async () => {
+  if (!pc) return;
+  if (msg.sdp) {
+    await pc.setRemoteDescription({ type: mode === 'share' ? 'answer' : 'offer', sdp: msg.sdp });
+    for (const c of queue.splice(0)) await pc.addIceCandidate(c);
+    if (mode === 'get') {
+      await pc.setLocalDescription(await pc.createAnswer());
+      socket.emit('signal', { sdp: pc.localDescription.sdp });
+    }
+  } else if (msg.candidate) {
+    if (pc.remoteDescription) await pc.addIceCandidate(msg.candidate);
+    else queue.push(msg.candidate);
+  }
+}).catch(e => say('Connection error: ' + e.message)));
+
+function over(message) {
+  pc?.close(); pc = null; queue = [];
+  show('live', false);
+  if (mode === 'get') { show('join'); say(message); }
+  else if (stream) { show('ask', false); socket.emit('create'); }
+}
+socket.on('ended', () => over('Session ended.'));
+socket.on('fail', over);
+socket.on('disconnect', () => say('Lost the server. Press Back and try again.'));
+$('full').onclick = () => ($('video').requestFullscreen || $('video').webkitEnterFullscreen)?.call($('video'));
+if (location.hash === '#receive') open('get');
+</script>
+</body>
+</html>

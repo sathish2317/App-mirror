@@ -1,0 +1,8 @@
+{
+  "name": "remote-access-server",
+  "version": "1.0.0",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "express": "4.21.2", "socket.io": "4.8.1", "mysql2": "3.11.5" }
+}
